@@ -12,6 +12,7 @@ import io.github.jaredmdobson.concentus.OpusEncoder
 import io.github.jaredmdobson.concentus.OpusDecoder
 import io.github.jaredmdobson.concentus.OpusApplication
 import io.github.jaredmdobson.concentus.OpusSignal as ConcentusOpusSignal
+import com.phonebridge.gateway.bluetooth.BLEPeripheralServer
 import java.io.IOException
 import kotlin.concurrent.thread
 
@@ -119,9 +120,9 @@ class AudioBridgeManager(private val context: Context) {
         
         // ✅ بهینه‌سازی اضافی Opus برای VoIP
         opusEncoder?.setComplexity(5)  // 0-10, 5 = متوسط (CPU friendly, کیفیت خوب)
-        opusEncoder?.setPacketLossPerc(10)  // تحمل 10% packet loss
+        // تحمل packet loss در Concentus قابل تنظیم نیست؛ FEC/FEC duration پیش‌فرض کدک استفاده می‌شود
         
-        Log.i(TAG, "Opus encoder initialized: bitrate=$currentBitrate bps, complexity=5, loss_tolerance=10%")
+        Log.i(TAG, "Opus encoder initialized: bitrate=$currentBitrate bps, complexity=5")
         
         opusDecoder = OpusDecoder(SAMPLE_RATE, CHANNELS)
 
