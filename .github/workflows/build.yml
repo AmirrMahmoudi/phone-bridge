@@ -31,8 +31,14 @@ jobs:
       - name: Build Android Debug APK
         working-directory: android-gateway
         run: |
-          ./gradlew clean assembleDebug --stacktrace --info
-          
+          set -o pipefail
+          ./gradlew clean :app:assembleDebug --stacktrace 2>&1 | tee /tmp/android_build.log || {
+            echo "::group::Kotlin / Gradle compile errors"
+            grep -E "^e: file:|error: |FAILURE: Build failed|Caused by:" /tmp/android_build.log | head -100
+            echo "::endgroup::"
+            echo "::error::Android build failed - see compile errors above"
+            exit 1
+          }
       - name: Collect APK
         run: |
           mkdir -p android-apk
