@@ -22,6 +22,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.phonebridge.gateway.bluetooth.BLEPeripheralServer
 import com.phonebridge.gateway.service.PhoneBridgeForegroundService
+import com.phonebridge.gateway.security.PairingKeyStore
 import com.phonebridge.gateway.ui.screens.MainScreen
 import com.phonebridge.gateway.ui.theme.PhoneBridgeTheme
 import com.phonebridge.gateway.util.BatteryOptimizationHelper
@@ -37,6 +38,7 @@ class MainActivity : ComponentActivity() {
     private val viewModel: PhoneBridgeViewModel by viewModels()
     private var bleServer: BLEPeripheralServer? = null
     private var audioManager: AudioManager? = null
+    private val pairingKeyStore by lazy { PairingKeyStore(applicationContext) }
 
     companion object {
         private const val PERMISSION_REQUEST_CODE = 101
@@ -46,6 +48,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         instance = this
+        viewModel.setPairingConfigured(pairingKeyStore.hasPairingKey())
         
         audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         
@@ -53,7 +56,8 @@ class MainActivity : ComponentActivity() {
             PhoneBridgeTheme {
                 MainScreen(
                     viewModel = viewModel,
-                    onToggleSpeaker = { toggleSpeaker() }
+                    onToggleSpeaker = { toggleSpeaker() },
+                    onGeneratePairingCode = { generatePairingCode() }
                 )
             }
         }
@@ -62,6 +66,16 @@ class MainActivity : ComponentActivity() {
         requestDefaultDialerRole()
         checkBatteryOptimization()
         startDeviceStatusUpdates()
+    }
+
+    private fun generatePairingCode() {
+        try {
+            val code = pairingKeyStore.generatePairingCode()
+            BLEPeripheralServer.instance?.restartPairingSessions()
+            viewModel.showPairingCode(code)
+        } catch (error: Exception) {
+            viewModel.setPairingError(error.localizedMessage ?: "ساخت کلید جفت‌سازی ناموفق بود")
+        }
     }
 
     private fun requestDefaultDialerRole() {

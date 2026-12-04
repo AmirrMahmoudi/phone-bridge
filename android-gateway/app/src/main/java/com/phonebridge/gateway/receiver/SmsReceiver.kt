@@ -33,10 +33,12 @@ class SmsReceiver : BroadcastReceiver() {
 
             val payload = JSONObject().apply {
                 put("type", "SMS_INCOMING")
+                val receivedAt = messages.firstOrNull()?.timestampMillis ?: System.currentTimeMillis()
+                put("id", "live-${receivedAt}-${sender.hashCode()}")
                 put("sender", sender)
                 put("senderName", senderName ?: "")
                 put("body", fullBody)
-                put("timestamp", System.currentTimeMillis() / 1000)
+                put("timestamp", receivedAt)
             }
             BLEPeripheralServer.instance?.sendNotification(payload.toString())
             

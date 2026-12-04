@@ -6,6 +6,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -28,9 +31,13 @@ import java.util.*
 fun MainScreen(
     viewModel: PhoneBridgeViewModel,
     onToggleSpeaker: () -> Unit,
+    onGeneratePairingCode: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val bleActive by viewModel.bleActive.collectAsState()
+    val pairingConfigured by viewModel.pairingConfigured.collectAsState()
+    val pairingCode by viewModel.pairingCode.collectAsState()
+    val pairingError by viewModel.pairingError.collectAsState()
     val connectedDevice by viewModel.connectedDevice.collectAsState()
     val audioStreaming by viewModel.audioStreaming.collectAsState()
     val activeCall by viewModel.activeCall.collectAsState()
@@ -70,6 +77,16 @@ fun MainScreen(
                 )
             }
             
+            item {
+                PairingSetupCard(
+                    configured = pairingConfigured,
+                    code = pairingCode,
+                    error = pairingError,
+                    onGenerate = onGeneratePairingCode,
+                    onDismissCode = viewModel::clearPairingCode
+                )
+            }
+
             // کارت مدیریت Battery Optimization
             item {
                 BatteryOptimizationCard()
@@ -122,6 +139,40 @@ fun MainScreen(
                     ActivityItemCard(item)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun PairingSetupCard(
+    configured: Boolean,
+    code: String?,
+    error: String?,
+    onGenerate: () -> Unit,
+    onDismissCode: () -> Unit
+) {
+    val clipboard = LocalClipboardManager.current
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("جفت‌سازی امن با آیفون", style = MaterialTheme.typography.titleMedium)
+            Text(
+                if (configured) "کلید جفت‌سازی روی این گوشی به‌صورت رمزگذاری‌شده نگهداری می‌شود."
+                else "برای فعال‌کردن ارتباط رمزگذاری‌شده، یک کلید بسازید و همان را در تنظیمات آیفون وارد کنید.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            if (code != null) {
+                SelectionContainer { Text(code, style = MaterialTheme.typography.bodyMedium) }
+                Text("این کلید فقط اکنون نمایش داده می‌شود؛ پیش از بستن صفحه آن را در آیفون وارد کنید.", style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { clipboard.setText(AnnotatedString(code)) }) { Text("کپی کلید") }
+                    TextButton(onClick = onDismissCode) { Text("پنهان‌کردن") }
+                }
+            } else {
+                Button(onClick = onGenerate) {
+                    Text(if (configured) "ساخت کلید جدید" else "ساخت کلید جفت‌سازی")
+                }
+            }
+            if (error != null) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
     }
 }

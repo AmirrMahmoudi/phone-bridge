@@ -23,6 +23,10 @@
 		D5FC7D347132FFA4FF8D20D0 /* CallHistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D26B3586EFBCC5FFB94C819 /* CallHistoryView.swift */; };
 		EED5547C928A8BDB0D600252 /* AudioStreamManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B87EA7DA61CABF2D89D17CAE /* AudioStreamManager.swift */; };
 		FA964D3F115A01A8F633AF94 /* CallManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78535C7304AE0C05F922B3CD /* CallManager.swift */; };
+		A1B2C3D4E5F60718293A0001 /* GattMessageFramer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A0011 /* GattMessageFramer.swift */; };
+		A1B2C3D4E5F60718293A0002 /* SecureSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A0012 /* SecureSession.swift */; };
+		A1B2C3D4E5F60718293A0003 /* SMSStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A0013 /* SMSStore.swift */; };
+		A1B2C3D4E5F60718293A0004 /* SMSInboxView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A0014 /* SMSInboxView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -42,6 +46,10 @@
 		CB54FC3738B1E3368FA1FDBF /* Logger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Logger.swift; sourceTree = "<group>"; };
 		E05B4847784CF79FDC46DBF3 /* PerformanceMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerformanceMonitor.swift; sourceTree = "<group>"; };
 		F34E9709AD4EB20C8676DBEA /* PhoneBridge.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = PhoneBridge.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A1B2C3D4E5F60718293A0011 /* GattMessageFramer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GattMessageFramer.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60718293A0012 /* SecureSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecureSession.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60718293A0013 /* SMSStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SMSStore.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60718293A0014 /* SMSInboxView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SMSInboxView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -68,6 +76,7 @@
 			isa = PBXGroup;
 			children = (
 				CA361F309119DFAE9A54FC18 /* CallHistoryManager.swift */,
+				A1B2C3D4E5F60718293A0013 /* SMSStore.swift */,
 			);
 			path = Data;
 			sourceTree = "<group>";
@@ -143,6 +152,7 @@
 				0D26B3586EFBCC5FFB94C819 /* CallHistoryView.swift */,
 				6BE37BF9C4BBE7BD8C9B7A1A /* ContentView.swift */,
 				B2D884C4851BDD152DB1AF00 /* SMSDetailView.swift */,
+				A1B2C3D4E5F60718293A0014 /* SMSInboxView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -151,6 +161,8 @@
 			isa = PBXGroup;
 			children = (
 				0EF91A2083287FEB241C2053 /* BLEClient.swift */,
+				A1B2C3D4E5F60718293A0011 /* GattMessageFramer.swift */,
+				A1B2C3D4E5F60718293A0012 /* SecureSession.swift */,
 			);
 			path = Bluetooth;
 			sourceTree = "<group>";
@@ -252,6 +264,10 @@
 				7A2D787597391A9497BEBB60 /* PhoneBridgeApp.swift in Sources */,
 				C640C9E3B2CB8BF6C2D29D2D /* SMSDetailView.swift in Sources */,
 				A0DB1B951EC3A0E18924D4F5 /* SmsComposerView.swift in Sources */,
+				A1B2C3D4E5F60718293A0001 /* GattMessageFramer.swift in Sources */,
+				A1B2C3D4E5F60718293A0002 /* SecureSession.swift in Sources */,
+				A1B2C3D4E5F60718293A0003 /* SMSStore.swift in Sources */,
+				A1B2C3D4E5F60718293A0004 /* SMSInboxView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

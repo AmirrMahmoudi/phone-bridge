@@ -17,6 +17,7 @@ public class CallManager: NSObject, ObservableObject {
     @Published public var callerName: String = ""
     @Published public var isCallKitAvailable: Bool = false
     private var isCallActive: Bool = false
+    private var isOutgoingCall = false
 
     override init() {
         super.init()
@@ -65,6 +66,8 @@ public class CallManager: NSObject, ObservableObject {
         } else {
             self.activeCallUUID = uuid
             self.callerName = displayName
+            self.isOutgoingCall = false
+            self.isCallActive = false
             provider.reportNewIncomingCall(with: uuid, update: update) { error in
                 if let error = error {
                     print("[CallKit] Error reporting call: \(error.localizedDescription)")
@@ -81,18 +84,17 @@ public class CallManager: NSObject, ObservableObject {
         reportOrUpdateIncomingCall(uuid: uuid, handle: handle, callerName: callerName, completion: completion)
     }
 
-    /// برقراری تماس خروجی از طریق CallKit
-    public func startOutgoingCall(handle: String) {
-        let uuid = UUID()
-        self.activeCallUUID = uuid
-        self.callerName = handle
+    /// Registers the outgoing cellular call in CallKit using the UUID stored with DIAL_RESULT.
+    public func startOutgoingCall(handle: String, uuid: UUID = UUID()) {
+        activeCallUUID = uuid
+        callerName = handle
+        isOutgoingCall = true
+        isCallActive = false
 
         let handleObj = CXHandle(type: .phoneNumber, value: handle)
-        let startCallAction = CXStartCallAction(call: uuid, handle: handleObj)
-        startCallAction.isVideo = false
-
-        let transaction = CXTransaction(action: startCallAction)
-        callController.request(transaction) { error in
+        let action = CXStartCallAction(call: uuid, handle: handleObj)
+        action.isVideo = false
+        callController.request(CXTransaction(action: action)) { error in
             if let error = error {
                 print("[CallKit] Request start outgoing call error: \(error.localizedDescription)")
             } else {
@@ -106,6 +108,8 @@ public class CallManager: NSObject, ObservableObject {
         guard self.activeCallUUID == uuid else { return }
         provider?.reportCall(with: uuid, endedAt: Date(), reason: .answeredElsewhere)
         self.activeCallUUID = nil
+        self.isCallActive = false
+        self.isOutgoingCall = false
         print("[CallKit] Call dismissed (answered on Android device)")
     }
 
@@ -120,12 +124,27 @@ public class CallManager: NSObject, ObservableObject {
         }
         self.activeCallUUID = nil
         self.isCallActive = false
+        self.isOutgoingCall = false
+    }
+
+    /// Reports a remote cellular hangup without sending a second HANGUP command back to Android.
+    public func reportRemoteCallEnded(uuid: UUID) {
+        guard activeCallUUID == uuid else { return }
+        provider?.reportCall(with: uuid, endedAt: Date(), reason: .remoteEnded)
+        AudioStreamManager.shared.stopAudioSession()
+        activeCallUUID = nil
+        callerName = ""
+        isCallActive = false
+        isOutgoingCall = false
     }
     
     /// فراخوانی پس از دریافت CALL_ACTIVE از اندروید
     public func notifyCallActive() {
         guard !isCallActive else { return }
         isCallActive = true
+        if isOutgoingCall, let uuid = activeCallUUID {
+            provider?.reportOutgoingCall(with: uuid, connectedAt: Date())
+        }
         print("[CallKit] ✅ Call active, starting audio stream...")
         AudioStreamManager.shared.startAudioSession()
     }

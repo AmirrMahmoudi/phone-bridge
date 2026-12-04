@@ -76,7 +76,7 @@ struct ContentView: View {
                     Label("شماره‌گیر", systemImage: "phone.fill")
                 }
 
-            SmsComposerView()
+            SMSInboxView()
                 .tabItem {
                     Label("پیامک", systemImage: "message.fill")
                 }
@@ -431,6 +431,9 @@ struct LegacyLogRow: View {
 struct SettingsSheet: View {
     @EnvironmentObject var bleClient: BLEClient
     @Environment(\.dismiss) var dismiss
+    @State private var pairingCode = ""
+    @State private var isPaired = PairingKeychain.load() != nil
+    @State private var pairingMessage: String?
     
     var body: some View {
         NavigationStack {
@@ -487,6 +490,36 @@ struct SettingsSheet: View {
                         .foregroundColor(.secondary)
                 }
                 
+                Section("جفت‌سازی امن") {
+                    Text(isPaired ? "کلید جفت‌سازی در Keychain این آیفون ذخیره شده است." : "کلید را از کارت جفت‌سازی برنامهٔ اندروید وارد کنید. کلید از طریق بلوتوث ارسال نمی‌شود.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("کلید Base64 از اندروید", text: $pairingCode)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .textFieldStyle(.roundedBorder)
+                    Button("ذخیره و جفت‌سازی") {
+                        guard let key = SecureSession.decodePairingCode(pairingCode), PairingKeychain.save(key) else {
+                            pairingMessage = "کلید نامعتبر است؛ کلید کامل نمایش‌داده‌شده در اندروید را وارد کنید."
+                            return
+                        }
+                        isPaired = true
+                        pairingCode = ""
+                        pairingMessage = "کلید ذخیره شد؛ در حال مذاکرهٔ امن با اندروید…"
+                        bleClient.restartSecurePairing()
+                    }
+                    .disabled(pairingCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if isPaired {
+                        Button("حذف کلید جفت‌سازی", role: .destructive) {
+                            PairingKeychain.delete()
+                            isPaired = false
+                            pairingMessage = "کلید این آیفون حذف شد."
+                            bleClient.restartSecurePairing()
+                        }
+                    }
+                    if let pairingMessage { Text(pairingMessage).font(.caption).foregroundStyle(.secondary) }
+                }
+
                 Section("درباره") {
                     HStack {
                         Text("نسخه")

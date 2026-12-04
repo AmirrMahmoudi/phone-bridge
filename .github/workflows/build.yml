@@ -47,7 +47,7 @@ jobs:
           retention-days: 7
 
   # ---------------------------------------------
-  # 2. Build iOS IPA (with CocoaPods)
+  # 2. Build iOS IPA (Swift Package Manager)
   # ---------------------------------------------
   build-ios:
     name: Build iOS IPA
@@ -56,28 +56,16 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Setup Ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: '3.0'
-          bundler-cache: true
-
-      - name: Install CocoaPods
-        run: |
-          sudo gem install cocoapods
-          pod --version
-
-      - name: Install Pod Dependencies
+      - name: Resolve Swift Package Dependencies
         working-directory: ios-client
-        run: |
-          pod install --repo-update
+        run: xcodebuild -resolvePackageDependencies -project PhoneBridge/PhoneBridge.xcodeproj -scheme PhoneBridge
 
       - name: Build iOS Application (Unsigned)
         working-directory: ios-client
         run: |
           set -o pipefail
           xcodebuild clean archive \
-            -workspace PhoneBridge.xcworkspace \
+            -project PhoneBridge/PhoneBridge.xcodeproj \
             -scheme PhoneBridge \
             -configuration Release \
             -destination "generic/platform=iOS" \

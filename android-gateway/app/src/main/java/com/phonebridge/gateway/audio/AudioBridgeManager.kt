@@ -332,35 +332,28 @@ class AudioBridgeManager(private val context: Context) {
             val inputStream = l2capSocket?.inputStream
 
             while (isStreaming && inputStream != null) {
-                // خواندن اندازه بسته (2 بایت)
                 val sizeBytes = ByteArray(2)
-                val sizeRead = inputStream.read(sizeBytes)
+                if (!readFully(inputStream, sizeBytes)) {
+                    if (isStreaming) stopStreaming()
+                    break
+                }
 
-                if (sizeRead == 2) {
-                    val packetSize = (sizeBytes[0].toInt() and 0xFF) or ((sizeBytes[1].toInt() and 0xFF) shl 8)
+                val packetSize = (sizeBytes[0].toInt() and 0xFF) or ((sizeBytes[1].toInt() and 0xFF) shl 8)
+                if (packetSize !in 1..opusPacket.size) {
+                    Log.e(TAG, "Invalid Opus frame size received: $packetSize")
+                    stopStreaming()
+                    break
+                }
 
-                    if (packetSize in 1..opusPacket.size) {
-                        // خواندن داده بسته Opus
-                        var totalRead = 0
-                        while (totalRead < packetSize) {
-                            val bytesRead = inputStream.read(opusPacket, totalRead, packetSize - totalRead)
-                            if (bytesRead < 0) break
-                            totalRead += bytesRead
-                        }
+                if (!readFully(inputStream, opusPacket, packetSize)) {
+                    if (isStreaming) stopStreaming()
+                    break
+                }
 
-                        if (totalRead == packetSize) {
-                            // دیکد Opus به PCM
-                            val decodedSamples = opusDecoder?.decode(opusPacket, 0, packetSize, pcmBuffer, 0, FRAME_SIZE, false) ?: 0
-
-                            if (decodedSamples > 0) {
-                                // ذخیره reference signal برای echo cancellation
-                                referenceAudioBuffer = pcmBuffer.copyOf(decodedSamples)
-                                
-                                // پخش از طریق AudioTrack
-                                audioTrack?.write(pcmBuffer, 0, decodedSamples)
-                            }
-                        }
-                    }
+                val decodedSamples = opusDecoder?.decode(opusPacket, 0, packetSize, pcmBuffer, 0, FRAME_SIZE, false) ?: 0
+                if (decodedSamples > 0) {
+                    referenceAudioBuffer = pcmBuffer.copyOf(decodedSamples)
+                    audioTrack?.write(pcmBuffer, 0, decodedSamples)
                 }
             }
         } catch (e: IOException) {
@@ -369,6 +362,17 @@ class AudioBridgeManager(private val context: Context) {
         } catch (e: Exception) {
             Log.e(TAG, "خطا در decode audio", e)
         }
+    }
+
+    private fun readFully(inputStream: java.io.InputStream, buffer: ByteArray, length: Int = buffer.size): Boolean {
+        if (length !in 0..buffer.size) return false
+        var offset = 0
+        while (offset < length) {
+            val bytesRead = inputStream.read(buffer, offset, length - offset)
+            if (bytesRead < 0) return false
+            if (bytesRead == 0) Thread.yield() else offset += bytesRead
+        }
+        return true
     }
 
     /**

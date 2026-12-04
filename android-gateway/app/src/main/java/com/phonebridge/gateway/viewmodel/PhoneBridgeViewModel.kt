@@ -16,6 +16,31 @@ class PhoneBridgeViewModel : ViewModel() {
     
     private val _connectedDevice = MutableStateFlow<String?>(null)
     val connectedDevice: StateFlow<String?> = _connectedDevice.asStateFlow()
+
+    private val _pairingConfigured = MutableStateFlow(false)
+    val pairingConfigured: StateFlow<Boolean> = _pairingConfigured.asStateFlow()
+    private val _pairingCode = MutableStateFlow<String?>(null)
+    val pairingCode: StateFlow<String?> = _pairingCode.asStateFlow()
+    private val _pairingError = MutableStateFlow<String?>(null)
+    val pairingError: StateFlow<String?> = _pairingError.asStateFlow()
+
+    fun setPairingConfigured(configured: Boolean) {
+        _pairingConfigured.value = configured
+    }
+
+    fun showPairingCode(code: String) {
+        _pairingConfigured.value = true
+        _pairingError.value = null
+        _pairingCode.value = code
+    }
+
+    fun clearPairingCode() {
+        _pairingCode.value = null
+    }
+
+    fun setPairingError(message: String) {
+        _pairingError.value = message
+    }
     
     // وضعیت صوتی
     private val _audioStreaming = MutableStateFlow(false)

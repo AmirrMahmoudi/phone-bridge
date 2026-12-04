@@ -19,9 +19,12 @@ import android.util.Log
 import com.phonebridge.gateway.service.PhoneBridgeCallService
 import com.phonebridge.gateway.sms.SmsSender
 import com.phonebridge.gateway.dialer.CallInitiator
+import com.phonebridge.gateway.security.PairingKeyStore
+import com.phonebridge.gateway.security.SecureSession
 import org.json.JSONObject
 import java.util.Collections
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * سرور بلوتوث LE که روی گوشی اندروید اجرا می‌شود و آیفون به عنوان کلاینت به آن وصل می‌شود.
@@ -47,6 +50,17 @@ class BLEPeripheralServer(private val context: Context) {
 
     // نگهداری لیست امن تمامی آیفون‌های متصل شده
     private val connectedDevices = Collections.synchronizedSet(mutableSetOf<BluetoothDevice>())
+    private val secureSessions = ConcurrentHashMap<String, SecureSession>()
+    private val pairingKeyStore = PairingKeyStore(context)
+    private val commandAssemblers = ConcurrentHashMap<String, com.phonebridge.gateway.bluetooth.GattMessageFramer.Assembler>()
+    private val mtuByAddress = ConcurrentHashMap<String, Int>()
+    private val notificationQueues = ConcurrentHashMap<String, java.util.concurrent.ConcurrentLinkedQueue<ByteArray>>()
+    private val pendingSecureEvents = ConcurrentHashMap<String, java.util.concurrent.ConcurrentLinkedQueue<String>>()
+    private val notificationInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val notificationFailures = ConcurrentHashMap<String, Int>()
+    private val notificationMessageId = java.util.concurrent.atomic.AtomicInteger()
+    private val notificationHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val smsHistoryManager by lazy { com.phonebridge.gateway.data.SmsHistoryManager(context) }
     
     // ردیابی دلیل disconnect برای هر دستگاه
     private data class DisconnectContext(
@@ -191,6 +205,9 @@ class BLEPeripheralServer(private val context: Context) {
                     if (newState == BluetoothProfile.STATE_CONNECTED) {
                         Log.i(TAG, "✅ iPhone connected: ${device.address}")
                         connectedDevices.add(device)
+                        mtuByAddress[device.address] = 23
+                        commandAssemblers[device.address] = GattMessageFramer.Assembler()
+                        notificationQueues[device.address] = java.util.concurrent.ConcurrentLinkedQueue()
                         
                         // پاک کردن recent disconnect context
                         recentDisconnects.remove(device.address)
@@ -220,6 +237,13 @@ class BLEPeripheralServer(private val context: Context) {
                         )
                         
                         connectedDevices.remove(device)
+                        secureSessions.remove(device.address)
+                        commandAssemblers.remove(device.address)
+                        mtuByAddress.remove(device.address)
+                        notificationQueues.remove(device.address)
+                        pendingSecureEvents.remove(device.address)
+                        notificationInFlight.remove(device.address)
+                        notificationFailures.remove(device.address)
                         
                         // به‌روزرسانی ViewModel
                         com.phonebridge.gateway.MainActivity.instance?.runOnUiThread {
@@ -236,6 +260,27 @@ class BLEPeripheralServer(private val context: Context) {
                         // شروع مجدد advertising اگر هیچ دستگاهی متصل نیست
                         restartAdvertising(disconnectReason)
                     }
+                }
+            }
+
+            override fun onMtuChanged(device: BluetoothDevice?, mtu: Int) {
+                if (device != null) {
+                    mtuByAddress[device.address] = mtu
+                    Log.d(TAG, "Negotiated ATT MTU $mtu for ${device.address}")
+                }
+            }
+
+            override fun onNotificationSent(device: BluetoothDevice?, status: Int) {
+                if (device == null) return
+                val address = device.address
+                notificationInFlight.remove(address)
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+                    notificationQueues[address]?.poll()
+                    notificationFailures.remove(address)
+                    drainNotificationQueue(device)
+                } else {
+                    Log.w(TAG, "BLE notification failed for $address: $status")
+                    retryNotification(device)
                 }
             }
 
@@ -257,13 +302,25 @@ class BLEPeripheralServer(private val context: Context) {
                     connectedDevices.add(device)
                 }
 
-                if (characteristic?.uuid == COMMAND_CHAR_UUID && value != null) {
+                if (characteristic?.uuid == COMMAND_CHAR_UUID && value != null && device != null) {
                     try {
-                        val jsonStr = String(value, Charsets.UTF_8)
-                        val json = JSONObject(jsonStr)
-                        handleIncomingCommand(json)
+                        val completeMessage = commandAssemblers[device.address]?.accept(value) ?: return
+                        val envelope = JSONObject(String(completeMessage, Charsets.UTF_8))
+                        val session = secureSessions[device.address] ?: return
+                        val plaintext = session.open(envelope, "i2a") ?: return
+                        val json = JSONObject(plaintext)
+                        if (!session.authenticated) {
+                            if (json.optString("cmd") != "SESSION_AUTH") return
+                            session.authenticated = true
+                            val ready = session.seal(JSONObject().put("type", "SESSION_READY").toString(), "a2i")
+                            if (ready != null) sendRawNotification(device, ready.toString())
+                            flushPendingSecureEvents(device)
+                            sendDeviceStatus(device)
+                            return
+                        }
+                        if (json.optString("cmd") != "SESSION_AUTH") handleIncomingCommand(json)
                     } catch (e: Exception) {
-                        Log.e(TAG, "Error parsing incoming command", e)
+                        Log.e(TAG, "Rejected malformed or unauthenticated BLE command", e)
                     }
                 }
             }
@@ -281,10 +338,16 @@ class BLEPeripheralServer(private val context: Context) {
                 if (responseNeeded) {
                     gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value)
                 }
-                if (device != null) {
+                if (device != null && descriptor?.uuid == CCCD_UUID) {
                     connectedDevices.add(device)
-                    Log.i(TAG, "Notification subscription enabled by device: ${device.address}")
-                    sendDeviceStatus(device)
+                    if (value?.contentEquals(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == true ||
+                        value?.contentEquals(BluetoothGattDescriptor.ENABLE_INDICATION_VALUE) == true
+                    ) {
+                        Log.i(TAG, "Notification subscription enabled by device: ${device.address}")
+                        beginSecureSession(device)
+                    } else {
+                        secureSessions.remove(device.address)
+                    }
                 }
             }
 
@@ -448,28 +511,122 @@ class BLEPeripheralServer(private val context: Context) {
      * ارسال پیام نوتیفیکیشن به تمام آیفون‌های متصل شده
      */
     fun sendNotification(jsonString: String) {
-        val char = eventCharacteristic ?: return
-        val bytes = jsonString.toByteArray(Charsets.UTF_8)
-
+        val payload = try { JSONObject(jsonString) } catch (_: Exception) { return }
         synchronized(connectedDevices) {
-            if (connectedDevices.isEmpty()) {
-                Log.w(TAG, "Cannot send notification: no device connected in registry.")
-                return
-            }
             for (device in connectedDevices) {
-                try {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        gattServer?.notifyCharacteristicChanged(device, char, false, bytes)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        char.value = bytes
-                        @Suppress("DEPRECATION")
-                        gattServer?.notifyCharacteristicChanged(device, char, false)
+                val session = secureSessions[device.address]
+                if (session?.authenticated == true) {
+                    val frame = session.seal(payload.toString(), "a2i") ?: continue
+                    sendRawNotification(device, frame.toString())
+                } else {
+                    val pending = pendingSecureEvents.computeIfAbsent(device.address) {
+                        java.util.concurrent.ConcurrentLinkedQueue()
                     }
-                    Log.d(TAG, "Notification sent to ${device.address}: $jsonString")
-                } catch (e: Exception) {
-                    Log.e(TAG, "Error notifying device ${device.address}", e)
+                    while (pending.size >= 200) pending.poll()
+                    pending.offer(payload.toString())
                 }
+            }
+        }
+    }
+
+    private fun flushPendingSecureEvents(device: BluetoothDevice) {
+        val session = secureSessions[device.address] ?: return
+        if (!session.authenticated) return
+        val pending = pendingSecureEvents.remove(device.address) ?: return
+        while (true) {
+            val payload = pending.poll() ?: break
+            val frame = session.seal(payload, "a2i") ?: continue
+            sendRawNotification(device, frame.toString())
+        }
+    }
+
+    private fun beginSecureSession(device: BluetoothDevice) {
+        val pairingKey = pairingKeyStore.loadPairingKey()
+        if (pairingKey == null) {
+            secureSessions.remove(device.address)
+            sendRawNotification(device, JSONObject().put("type", "PAIRING_REQUIRED").toString())
+            return
+        }
+        val challenge = SecureSession.newChallenge()
+        val session = SecureSession(pairingKey, challenge)
+        secureSessions[device.address] = session
+        val challengePacket = JSONObject()
+            .put("type", "SECURE_SESSION_CHALLENGE")
+            .put("version", 1)
+            .put("sessionId", session.sessionId)
+            .put("challenge", session.challenge)
+        sendRawNotification(device, challengePacket.toString())
+    }
+
+    private fun sendRawNotification(device: BluetoothDevice, message: String) {
+        val bytes = message.toByteArray(Charsets.UTF_8)
+        val maxPacketSize = ((mtuByAddress[device.address] ?: 23) - 3).coerceAtLeast(7)
+        val packets = try {
+            GattMessageFramer.fragment(bytes, maxPacketSize, notificationMessageId.getAndIncrement() and 0xff)
+        } catch (e: Exception) {
+            Log.e(TAG, "Could not frame BLE notification", e)
+            return
+        }
+        val queue = notificationQueues.computeIfAbsent(device.address) {
+            java.util.concurrent.ConcurrentLinkedQueue()
+        }
+        queue.addAll(packets)
+        drainNotificationQueue(device)
+    }
+
+    private fun drainNotificationQueue(device: BluetoothDevice) {
+        val address = device.address
+        if (!notificationInFlight.add(address)) return
+        val queue = notificationQueues[address]
+        val packet = queue?.peek()
+        if (packet == null) {
+            notificationInFlight.remove(address)
+            return
+        }
+        notificationHandler.post {
+            val char = eventCharacteristic
+            if (char == null) {
+                queue?.poll()
+                notificationInFlight.remove(address)
+                return@post
+            }
+            val accepted = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    gattServer?.notifyCharacteristicChanged(device, char, false, packet) == android.bluetooth.BluetoothStatusCodes.SUCCESS
+                } else {
+                    @Suppress("DEPRECATION")
+                    char.value = packet
+                    @Suppress("DEPRECATION")
+                    gattServer?.notifyCharacteristicChanged(device, char, false) == true
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Error notifying connected device", e)
+                false
+            }
+            if (!accepted) {
+                notificationInFlight.remove(address)
+                retryNotification(device)
+            }
+        }
+    }
+
+    private fun retryNotification(device: BluetoothDevice) {
+        val address = device.address
+        val failures = notificationFailures.merge(address, 1) { previous, increment -> previous + increment } ?: 1
+        if (failures > 5) {
+            notificationQueues[address]?.clear()
+            notificationFailures.remove(address)
+            Log.e(TAG, "Dropping queued BLE notifications for $address after $failures consecutive failures")
+            return
+        }
+        notificationHandler.postDelayed({ drainNotificationQueue(device) }, 50L * failures)
+    }
+
+    fun restartPairingSessions() {
+        secureSessions.clear()
+        synchronized(connectedDevices) {
+            connectedDevices.toList().forEach { device ->
+                try { gattServer?.cancelConnection(device) } catch (_: Exception) { }
             }
         }
     }
@@ -481,7 +638,7 @@ class BLEPeripheralServer(private val context: Context) {
      */
     fun hasConnectedDevices(): Boolean {
         synchronized(connectedDevices) {
-            return connectedDevices.isNotEmpty()
+            return connectedDevices.any { secureSessions[it.address]?.authenticated == true }
         }
     }
     /**
@@ -526,14 +683,19 @@ class BLEPeripheralServer(private val context: Context) {
             "SEND_SMS" -> {
                 val phoneNumber = json.optString("phoneNumber")
                 val message = json.optString("message")
-                sendSmsMessage(phoneNumber, message)
+                val requestId = json.optString("requestId")
+                sendSmsMessage(phoneNumber, message, requestId)
             }
             "DIAL_CALL" -> {
                 val phoneNumber = json.optString("phoneNumber")
-                dialCall(phoneNumber)
+                val requestId = json.optString("requestId")
+                dialCall(phoneNumber, requestId)
             }
             "REQUEST_CALL_HISTORY" -> {
                 sendCallHistory()
+            }
+            "REQUEST_SMS_HISTORY" -> {
+                sendSmsHistory()
             }
         }
     }
@@ -603,16 +765,35 @@ class BLEPeripheralServer(private val context: Context) {
         }
     }
 
+    /** ارسال پیام‌های اخیر از provider اندروید برای همگام‌سازی کامل روی آیفون. */
+    private fun sendSmsHistory() {
+        Thread({
+            try {
+                val messages = smsHistoryManager.getRecentMessages()
+                sendNotification(JSONObject().put("type", "SMS_HISTORY_BEGIN").put("totalChunks", messages.size).toString())
+                messages.forEachIndexed { index, item ->
+                    sendNotification(smsHistoryManager.chunk(listOf(item), index, messages.size))
+                }
+                sendNotification(JSONObject().put("type", "SMS_HISTORY_COMPLETE").put("totalItems", messages.size).toString())
+            } catch (e: Exception) {
+                Log.e(TAG, "Could not read SMS history", e)
+                sendNotification(JSONObject().put("type", "SMS_HISTORY_ERROR")
+                    .put("error", e.localizedMessage ?: "SMS history unavailable").toString())
+            }
+        }, "PhoneBridge-SMS-History").start()
+    }
+
     /**
      * ارسال SMS با استفاده از SmsSender (با validation و rate limiting)
      * این تابع refactor شده است و از کلاس جدید SmsSender استفاده می‌کند
      */
-    private fun sendSmsMessage(phoneNumber: String, message: String) {
-        Log.i(TAG, "Sending SMS via SmsSender to: $phoneNumber")
-        
+    private fun sendSmsMessage(phoneNumber: String, message: String, requestId: String) {
+        Log.i(TAG, "Submitting SMS through the telephony service")
         smsSender.sendSms(phoneNumber, message) { success, error ->
             val payload = JSONObject().apply {
                 put("type", "SMS_SEND_RESULT")
+                put("requestId", requestId)
+                put("phoneNumber", phoneNumber)
                 put("success", success)
                 if (success) {
                     put("messageId", "sms_${System.currentTimeMillis()}")
@@ -622,12 +803,7 @@ class BLEPeripheralServer(private val context: Context) {
                 put("timestamp", System.currentTimeMillis() / 1000)
             }
             sendNotification(payload.toString())
-            
-            if (success) {
-                Log.i(TAG, "✅ SMS sent successfully to $phoneNumber")
-            } else {
-                Log.e(TAG, "❌ SMS send failed: $error")
-            }
+            Log.i(TAG, if (success) "SMS accepted by telephony service" else "SMS submission failed: $error")
         }
     }
     
@@ -635,28 +811,21 @@ class BLEPeripheralServer(private val context: Context) {
      * شروع تماس خروجی با استفاده از CallInitiator (با validation و rate limiting)
      * این تابع کاملاً جدید است (فیچر جدید)
      */
-    private fun dialCall(phoneNumber: String) {
-        Log.i(TAG, "Initiating outgoing call via CallInitiator to: $phoneNumber")
+    private fun dialCall(phoneNumber: String, requestId: String) {
+        Log.i(TAG, "Initiating outgoing call via CallInitiator")
         com.phonebridge.gateway.service.PhoneBridgeForegroundService.instance?.setOutgoingFromIphone(true)
-        
+
         callInitiator.initiateCall(phoneNumber) { success, callId, error ->
             val payload = JSONObject().apply {
                 put("type", "DIAL_RESULT")
+                put("requestId", requestId)
                 put("success", success)
-                if (success) {
-                    put("callId", callId)
-                } else {
-                    put("error", error ?: "Unknown error")
-                }
+                if (success) put("callId", callId)
+                else put("error", error ?: "Unknown error")
                 put("timestamp", System.currentTimeMillis() / 1000)
             }
             sendNotification(payload.toString())
-            
-            if (success) {
-                Log.i(TAG, "✅ Call initiated successfully to $phoneNumber (ID: $callId)")
-            } else {
-                Log.e(TAG, "❌ Call initiation failed: $error")
-            }
+            if (!success) com.phonebridge.gateway.service.PhoneBridgeForegroundService.instance?.setOutgoingFromIphone(false)
         }
     }
 
@@ -772,6 +941,12 @@ class BLEPeripheralServer(private val context: Context) {
         l2capChannelManager = null
         gattServer?.close()
         gattServer = null
+        secureSessions.clear()
+        commandAssemblers.clear()
+        notificationQueues.clear()
+        pendingSecureEvents.clear()
+        notificationInFlight.clear()
+        notificationFailures.clear()
         connectedDevices.clear()
         Log.i(TAG, "BLE Server stopped")
     }

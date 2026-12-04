@@ -55,7 +55,15 @@ public class BLEClient: NSObject, ObservableObject {
     private var l2capManager: L2CAPChannelManager?
     
     // نگهداری تماس خروجی pending تا زمان دریافت DIAL_RESULT
-    private var pendingOutgoingCall: (uuid: UUID, handle: String)? = nil
+    private var pendingOutgoingCall: (uuid: UUID, handle: String, requestId: String, completion: ((Bool, String?, String?) -> Void))? = nil
+    private var pendingSMSCompletions: [String: (Bool, String?) -> Void] = [:]
+    private var secureSession: SecureSession?
+    private var secureSessionAuthenticated = false
+    private var eventAssembler = GattMessageFramer()
+    private var commandWriteQueue: [Data] = []
+    private var isWritingCommand = false
+    private var nextGattMessageID: UInt8 = 0
+    private var shouldReenableNotifications = false
     
     // Callback برای ثبت رویدادها در ActivityLog
     public var onActivityEvent: ((String, String, String, String?, String?) -> Void)?
@@ -177,17 +185,57 @@ public class BLEClient: NSObject, ObservableObject {
     }
 
     public func sendCommand(_ dict: [String: Any]) {
-        guard let char = commandCharacteristic, let peripheral = peripheral else {
+        guard isConnected else {
             log("خطا: ارتباط با اندروید برای ارسال دستور برقرار نیست.")
             return
         }
-        do {
-            let data = try JSONSerialization.data(withJSONObject: dict)
-            peripheral.writeValue(data, for: char, type: .withResponse)
-            log("دستور به سامسونگ ارسال شد: \(dict["cmd"] ?? "")")
-        } catch {
-            log("خطا در سریالایز دستور: \(error)")
+        guard secureSessionAuthenticated else {
+            log("دستور ارسال نشد؛ ابتدا کلید جفت‌سازی امن را وارد کنید.")
+            return
         }
+        sendEncryptedPayload(dict)
+    }
+
+    private func sendEncryptedPayload(_ payload: [String: Any]) {
+        guard let session = secureSession,
+              let frame = session.seal(payload, direction: "i2a"),
+              let peripheral = peripheral else {
+            log("ساخت بستهٔ امن ناموفق بود.")
+            return
+        }
+        let maxLength = peripheral.maximumWriteValueLength(for: .withResponse)
+        guard let packets = GattMessageFramer.fragment(frame, maximumPacketSize: maxLength, messageID: nextGattMessageID) else {
+            log("پیام از حد مجاز کانال BLE بزرگ‌تر است.")
+            return
+        }
+        nextGattMessageID &+= 1
+        DispatchQueue.main.async {
+            self.commandWriteQueue.append(contentsOf: packets)
+            self.flushNextCommandWrite()
+        }
+    }
+
+    private func flushNextCommandWrite() {
+        guard !isWritingCommand, isConnected,
+              let peripheral = peripheral,
+              let characteristic = commandCharacteristic,
+              !commandWriteQueue.isEmpty else { return }
+        let packet = commandWriteQueue.removeFirst()
+        isWritingCommand = true
+        peripheral.writeValue(packet, for: characteristic, type: .withResponse)
+    }
+
+    public func restartSecurePairing() {
+        guard let peripheral = peripheral, let characteristic = eventCharacteristic else {
+            log("کلید ذخیره شد؛ پس از اتصال، جفت‌سازی امن انجام می‌شود.")
+            return
+        }
+        secureSession = nil
+        secureSessionAuthenticated = false
+        commandWriteQueue.removeAll()
+        isWritingCommand = false
+        shouldReenableNotifications = true
+        peripheral.setNotifyValue(false, for: characteristic)
     }
 
 
@@ -206,62 +254,53 @@ public class BLEClient: NSObject, ObservableObject {
 
     /// برقراری تماس خروجی از طریق سیم‌کارت اندروید
     public func dial(phoneNumber: String) {
-        let trimmed = phoneNumber.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        log("📞 در حال برقراری تماس خروجی با: \(trimmed)")
-        
-        // ذخیره تماس pending تا DIAL_RESULT دریافت شود
-        pendingOutgoingCall = (uuid: UUID(), handle: trimmed)
-        log("⏳ Waiting for DIAL_RESULT from Android...")
-        
-        sendCommand(["cmd": "DIAL_CALL", "phoneNumber": trimmed])
-
-        // ثبت در ActivityLog
-        onActivityEvent?("phone.arrow.up.right", "تماس خروجی", trimmed, nil, nil)
-        
-        // ✅ FIX: AudioSession را الان شروع نکن - منتظر CALL_ACTIVE باش
-        // AudioSession زمانی شروع می‌شود که Android تماس را برقرار کند و CALL_ACTIVE بفرستد
-        // این جلوی timeout و هدر رفت منابع را می‌گیرد
+        initiateCall(phoneNumber: phoneNumber) { success, _, error in
+            if !success { self.log("❌ تماس خروجی ناموفق بود: \(error ?? "خطای نامشخص")") }
+        }
     }
 
-    /// ارسال پیامک از طریق سیم‌کارت اندروید
+    /// ارسال پیامک از طریق سیم‌کارت اندروید؛ نتیجه پس از پاسخ اندروید برمی‌گردد.
     public func sendSMS(recipient: String, message: String) {
-        guard !recipient.isEmpty, !message.isEmpty else { return }
-        log("✉️ در حال ارسال پیامک به \(recipient)")
-        sendCommand(["cmd": "SEND_SMS", "recipient": recipient, "body": message])
-        onActivityEvent?("paperplane.fill", "پیامک ارسال شد", "\(recipient): \(message)", message, recipient)
+        sendSMS(phoneNumber: recipient, message: message)
     }
 
-    /// ارسال پیامک با شماره و callback نتیجه
     public func sendSMS(phoneNumber: String, message: String, completion: ((Bool, String?) -> Void)? = nil) {
-        guard !phoneNumber.isEmpty, !message.isEmpty else {
+        let address = phoneNumber.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !address.isEmpty, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             completion?(false, "شماره یا متن پیامک خالی است")
             return
         }
-        guard isConnected else {
-            completion?(false, "اتصال بلوتوث برقرار نیست")
+        guard isConnected, secureSessionAuthenticated else {
+            completion?(false, "اتصال امن به اندروید برقرار نیست")
             return
         }
-        sendSMS(recipient: phoneNumber, message: message)
-        completion?(true, nil)
+        let requestId = UUID().uuidString
+        if let completion { pendingSMSCompletions[requestId] = completion }
+        DispatchQueue.main.async { SMSStore.shared.addOutgoingPending(address: address, body: message, requestID: requestId) }
+        sendCommand(["cmd": "SEND_SMS", "phoneNumber": address, "message": message, "requestId": requestId])
+        log("✉️ درخواست ارسال پیامک به اندروید تحویل شد: \(address)")
     }
 
-    /// برقراری تماس خروجی از طریق سیم‌کارت اندروید
+    /// تماس را فقط پس از پذیرش فرمان از سوی اندروید در CallKit ثبت می‌کند.
     public func initiateCall(phoneNumber: String, completion: @escaping (Bool, String?, String?) -> Void) {
-        guard !phoneNumber.isEmpty else {
+        let number = phoneNumber.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard number.range(of: "^\\+?[0-9]{10,15}$", options: .regularExpression) != nil else {
             completion(false, nil, "شماره تلفن نامعتبر است")
             return
         }
-        guard isConnected else {
-            completion(false, nil, "اتصال بلوتوث برقرار نیست")
+        guard isConnected, secureSessionAuthenticated else {
+            completion(false, nil, "اتصال امن به اندروید برقرار نیست")
             return
         }
-        let callId = "call_\(Int(Date().timeIntervalSince1970 * 1000))"
-        log("📞 در حال برقراری تماس با \(phoneNumber)")
-        sendCommand(["cmd": "DIAL_CALL", "phoneNumber": phoneNumber, "callId": callId])
-        CallManager.shared.startOutgoingCall(handle: phoneNumber)
-        onActivityEvent?("phone.fill.arrow.up.right", "تماس خروجی", phoneNumber, nil, phoneNumber)
-        completion(true, callId, nil)
+        guard pendingOutgoingCall == nil else {
+            completion(false, nil, "یک تماس خروجی دیگر در حال شروع است")
+            return
+        }
+        let requestId = UUID().uuidString
+        let uuid = UUID()
+        pendingOutgoingCall = (uuid: uuid, handle: number, requestId: requestId, completion: completion)
+        log("📞 درخواست تماس خروجی به اندروید ارسال شد: \(number)")
+        sendCommand(["cmd": "DIAL_CALL", "phoneNumber": number, "requestId": requestId])
     }
 }
 
@@ -334,6 +373,17 @@ extension BLEClient: CBCentralManagerDelegate {
 
     public func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         self.isConnected = false
+        secureSession = nil
+        secureSessionAuthenticated = false
+        eventAssembler = GattMessageFramer()
+        commandWriteQueue.removeAll()
+        isWritingCommand = false
+        pendingSMSCompletions.values.forEach { $0(false, "اتصال بلوتوث قطع شد") }
+        pendingSMSCompletions.removeAll()
+        if let pending = pendingOutgoingCall {
+            pending.completion(false, nil, "اتصال بلوتوث قطع شد")
+            pendingOutgoingCall = nil
+        }
         let previousName = self.deviceName
         self.deviceName = "قطع ارتباط"
         
@@ -380,6 +430,26 @@ extension BLEClient: CBPeripheralDelegate {
         }
     }
 
+    public func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard characteristic.uuid == BLEClient.commandCharUUID else { return }
+        isWritingCommand = false
+        if let error {
+            log("نوشتن فرمان امن BLE ناموفق بود: \(error.localizedDescription)")
+            commandWriteQueue.removeAll()
+            return
+        }
+        flushNextCommandWrite()
+    }
+
+    public func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        guard characteristic.uuid == BLEClient.eventCharUUID else { return }
+        if let error { log("تغییر اشتراک رویداد BLE ناموفق بود: \(error.localizedDescription)") }
+        if shouldReenableNotifications && !characteristic.isNotifying {
+            shouldReenableNotifications = false
+            peripheral.setNotifyValue(true, for: characteristic)
+        }
+    }
+
     public func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard let data = characteristic.value else { return }
         
@@ -396,9 +466,9 @@ extension BLEClient: CBPeripheralDelegate {
             return
         }
         
-        // پردازش رویدادهای GATT معمولی
+        guard let completeMessage = eventAssembler.append(data) else { return }
         do {
-            if let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let json = try JSONSerialization.jsonObject(with: completeMessage) as? [String: Any] {
                 handleIncomingEvent(json)
             }
         } catch {
@@ -443,6 +513,47 @@ extension BLEClient: CBPeripheralDelegate {
     private func handleIncomingEvent(_ json: [String: Any]) {
         guard let type = json["type"] as? String else { return }
 
+        if type == "SECURE_SESSION_CHALLENGE" {
+            guard let pairingKey = PairingKeychain.load(),
+                  let challenge = json["challenge"] as? String,
+                  let session = SecureSession(pairingKey: pairingKey, challenge: challenge) else {
+                log("کلید جفت‌سازی ذخیره نشده یا چالش اندروید نامعتبر است؛ کلید را در تنظیمات وارد کنید.")
+                secureSession = nil
+                secureSessionAuthenticated = false
+                return
+            }
+            secureSession = session
+            secureSessionAuthenticated = false
+            log("چالش دریافت شد؛ در حال احراز هویت رمزگذاری‌شده…")
+            sendEncryptedPayload(["cmd": "SESSION_AUTH"])
+            return
+        }
+        if type == "PAIRING_REQUIRED" {
+            secureSession = nil
+            secureSessionAuthenticated = false
+            log("برای تبادل رمزگذاری‌شده، کلید اندروید را در تنظیمات این آیفون وارد کنید.")
+            return
+        }
+        if type == "SECURE_FRAME" {
+            guard let session = secureSession,
+                  let payload = session.open(json, expectedDirection: "a2i"),
+                  let payloadType = payload["type"] as? String else {
+                log("بستهٔ امن نامعتبر یا تکراری از اندروید نادیده گرفته شد.")
+                return
+            }
+            if payloadType == "SESSION_READY" {
+                secureSessionAuthenticated = true
+                log("✅ نشست امن برقرار شد؛ همگام‌سازی پیامک و تاریخچه تماس آغاز شد.")
+                sendCommand(["cmd": "REQUEST_SMS_HISTORY"])
+                sendCommand(["cmd": "REQUEST_CALL_HISTORY"])
+                return
+            }
+            guard secureSessionAuthenticated else { return }
+            handleIncomingEvent(payload)
+            return
+        }
+        guard secureSessionAuthenticated else { return }
+
         switch type {
         case "CALL_INCOMING":
             let callerNumber = json["callerNumber"] as? String ?? "ناشناس"
@@ -466,7 +577,7 @@ extension BLEClient: CBPeripheralDelegate {
 
         case "CALL_ENDED":
             if let activeUUID = CallManager.shared.activeCallUUID {
-                CallManager.shared.endCall(uuid: activeUUID)
+                CallManager.shared.reportRemoteCallEnded(uuid: activeUUID)
                 log("تماس به پایان رسید.")
                 onActivityEvent?("phone.down", "تماس پایان یافت", "", nil, nil)
             }
@@ -492,6 +603,7 @@ extension BLEClient: CBPeripheralDelegate {
             let senderName = json["senderName"] as? String ?? ""
             let body = json["body"] as? String ?? ""
             let displayName = senderName.isEmpty ? sender : senderName
+            DispatchQueue.main.async { SMSStore.shared.process(json) }
             log("💬 پیامک جدید از \(displayName): \(body)")
             
             let preview = "از \(displayName): \(body.prefix(30))\(body.count > 30 ? "..." : "")"
@@ -521,18 +633,23 @@ extension BLEClient: CBPeripheralDelegate {
         case "DIAL_RESULT":
             let success = json["success"] as? Bool ?? false
             let callId = json["callId"] as? String
+            let requestId = json["requestId"] as? String
             let error = json["error"] as? String
-            
+
+            guard let pending = pendingOutgoingCall,
+                  requestId == pending.requestId else {
+                log("پاسخ تماس خروجی بدون درخواست متناظر دریافت شد.")
+                return
+            }
+            pendingOutgoingCall = nil
             if success {
-                log("✅ Dial successful: callId=\(callId ?? "unknown")")
-                if let pending = pendingOutgoingCall {
-                    CallManager.shared.startOutgoingCall(handle: pending.handle)
-                    log("📱 CallKit started for outgoing call")
-                }
-                pendingOutgoingCall = nil
+                CallManager.shared.startOutgoingCall(handle: pending.handle, uuid: pending.uuid)
+                onActivityEvent?("phone.fill.arrow.up.right", "تماس خروجی", pending.handle, nil, pending.handle)
+                log("✅ درخواست تماس توسط اندروید پذیرفته شد.")
+                pending.completion(true, callId, nil)
             } else {
-                log("❌ Dial failed: \(error ?? "unknown")")
-                pendingOutgoingCall = nil
+                log("❌ شروع تماس ناموفق بود: \(error ?? "خطای نامشخص")")
+                pending.completion(false, nil, error ?? "شروع تماس ناموفق بود")
             }
 
         case "L2CAP_READY":
@@ -546,11 +663,22 @@ extension BLEClient: CBPeripheralDelegate {
         case "SMS_SEND_RESULT":
             let success = json["success"] as? Bool ?? false
             let error = json["error"] as? String
+            let requestId = json["requestId"] as? String ?? ""
+            DispatchQueue.main.async { SMSStore.shared.process(json) }
+            let completion = pendingSMSCompletions.removeValue(forKey: requestId)
+            completion?(success, error)
             if success {
-                log("✅ SMS sent successfully")
+                log("✅ اندروید درخواست پیامک را پذیرفت.")
+                onActivityEvent?("paperplane.fill", "پیامک ارسال شد", json["phoneNumber"] as? String ?? "", nil, nil)
             } else {
-                log("❌ SMS failed: \(error ?? "unknown")")
+                log("❌ ارسال پیامک ناموفق بود: \(error ?? "خطای نامشخص")")
             }
+
+        case "SMS_HISTORY_BEGIN", "SMS_HISTORY_CHUNK", "SMS_HISTORY_COMPLETE", "SMS_HISTORY_ERROR":
+            DispatchQueue.main.async { SMSStore.shared.process(json) }
+
+        case "CALL_HISTORY_STATS", "CALL_HISTORY_CHUNK", "CALL_HISTORY_COMPLETE", "CALL_HISTORY_RESPONSE", "CALL_HISTORY_ERROR":
+            CallHistoryManager.shared.processIncomingData(json)
 
         default:
             break
