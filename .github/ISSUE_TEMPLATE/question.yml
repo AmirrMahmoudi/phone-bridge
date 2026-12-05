@@ -5,8 +5,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        Please check the [FAQ](https://AmirrMahmoudi.github.io/phone-bridge/FAQ.html) and the [install guide](https://AmirrMahmoudi.github.io/phone-bridge/INSTALL.html) first.
-        لطفاً اول [پرسش‌های رایج](https://AmirrMahmoudi.github.io/phone-bridge/fa/faq.html) و [راهنمای فارسی](https://AmirrMahmoudi.github.io/phone-bridge/fa/) را ببینید.
+        Please check the [FAQ](../../blob/main/docs/FAQ.md) and the [install guide](../../blob/main/docs/INSTALL.md) first.
+        لطفاً اول [پرسش‌های رایج](../../blob/main/docs/fa/faq.md) و [راهنمای فارسی](../../blob/main/docs/fa/README.md) را ببینید.
   - type: textarea
     id: question
     attributes:

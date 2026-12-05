@@ -187,7 +187,8 @@ default phone app, pair Wireless debugging for call audio, and scan its QR code 
 | [Protocol](protocol/PROTOCOL.md) | The wire format, with test vectors and fixtures both implementations reproduce |
 | [Examples](examples/) | Small programs that use the SDKs |
 
-API reference (Swift DocC and Kotlin Dokka) is published with the [documentation site](https://AmirrMahmoudi.github.io/phone-bridge/).
+The API reference (Swift DocC, Kotlin Dokka) is generated locally: `swift package generate-documentation --target TetherCore`
+and `./gradlew :core:dokkaGenerate` in `android/`.
 
 ### Who uses Tether
 

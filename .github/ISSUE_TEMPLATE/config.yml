@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: FAQ (English) / پرسش‌های رایج (فارسی)
-    url: https://AmirrMahmoudi.github.io/phone-bridge/FAQ.html
-    about: Answers to the most common questions; the Persian FAQ is at AmirrMahmoudi.github.io/phone-bridge/fa/faq.html.
+    url: https://github.com/AmirrMahmoudi/phone-bridge/blob/main/docs/FAQ.md
+    about: Answers to the most common questions; the Persian FAQ is docs/fa/faq.md in the repository.
   - name: Report a security vulnerability
     url: https://github.com/AmirrMahmoudi/phone-bridge/security/advisories/new
     about: Please report security problems privately, not in a public issue.
