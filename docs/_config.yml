@@ -1,6 +1,6 @@
 title: Tether
 description: Your Android phone's calls, texts, contacts and call history on your iPhone, over an end-to-end encrypted Bluetooth link.
-baseurl: /tether
+baseurl: /phone-bridge
 url: https://AmirrMahmoudi.github.io
 theme: jekyll-theme-cayman
 plugins:
