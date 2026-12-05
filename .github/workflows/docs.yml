@@ -26,6 +26,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/configure-pages@v6
+        with:
+          # A repository that has never had Pages turned on (this one had not) fails here with "Get Pages site failed";
+          # enablement lets the workflow turn it on with the pages: write permission it already holds.
+          enablement: true
       - name: Markdown site (Jekyll)
         uses: actions/jekyll-build-pages@v1
         with:

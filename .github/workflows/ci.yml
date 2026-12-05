@@ -107,22 +107,23 @@ jobs:
         run: swift build
       - name: XcodeGen
         run: brew install xcodegen && cd ios && xcodegen generate --quiet
-      # Release, as the published IPA is built: the unit tests below build Debug, so both configurations are checked.
+      # One Release build, with the newest Xcode on the runner: that is the toolchain release.yml builds the published IPA
+      # with, and it is where the SDK check below makes sense. The second Release build with the runner's default Xcode
+      # (ten minutes of the job) is gone: it recompiled the vendored libopus for the same product and checked nothing
+      # the older-SDK builds above do not. The output is streamed instead of -quiet, because a quiet build prints
+      # nothing for ten minutes and reads as a hung step.
       - name: iPhone app build (Release, unsigned)
         working-directory: ios
-        run: >
-          xcodebuild -project Tether.xcodeproj -scheme Tether -configuration Release -destination 'generic/platform=iOS'
-          -derivedDataPath build-gen -skipMacroValidation CODE_SIGNING_ALLOWED=NO build -quiet
-      # The release IPA is built with the newest Xcode on the runner (release.yml); the steps around this one use the
-      # runner's default Xcode (an older SDK), so the app is checked with both.
-      - name: iPhone app build with the newest Xcode (Release, unsigned)
-        working-directory: ios
+        timeout-minutes: 25
         run: |
           x=$(ls -d /Applications/Xcode_*.app | grep -v -i beta | sort -V | tail -1)
           export DEVELOPER_DIR="$x/Contents/Developer"
           xcodebuild -version
+          set -o pipefail
+          # xcbeautify is in the runner image; plain output where it is not.
+          fmt() { command -v xcbeautify >/dev/null && xcbeautify || cat; }
           xcodebuild -project Tether.xcodeproj -scheme Tether -configuration Release -destination 'generic/platform=iOS' \
-            -derivedDataPath build-newest -skipMacroValidation CODE_SIGNING_ALLOWED=NO build -quiet
+            -derivedDataPath build-newest -skipMacroValidation CODE_SIGNING_ALLOWED=NO build | fmt
           sdk=$(/usr/libexec/PlistBuddy -c 'Print DTPlatformVersion' build-newest/Build/Products/Release-iphoneos/*.app/Info.plist)
           [ "${sdk%%.*}" -ge 26 ] || { echo "Built with the iOS $sdk SDK: iOS 26 and 27 would show the old look"; exit 1; }
       # The unsigned IPA of the newest Xcode build above, for testers (on main only; release.yml makes the tagged one).
@@ -144,26 +145,34 @@ jobs:
           if-no-files-found: error
       - name: iPhone app unit tests
         working-directory: ios
+        timeout-minutes: 30
         run: |
           if ! grep -q TetherTests project.yml; then echo "no app test target"; exit 0; fi
           type=$(xcrun simctl list devicetypes | grep -m1 -oE 'iPhone [0-9]+ \(' | sed 's/ ($//')
           udid=$(xcrun simctl create ci-tests "$type")
+          echo "Simulator: ci-tests ($type) $udid"
           # A failed test is run again up to twice: CallKit and the Simulator answer on their own schedule on the slower
           # runner. A real regression fails all three runs; the step below prints every failure message either way.
           arch=$(uname -m)
+          set -o pipefail
+          fmt() { command -v xcbeautify >/dev/null && xcbeautify || cat; }
           xcodebuild test -project Tether.xcodeproj -scheme Tether -destination "id=$udid,arch=$arch" \
             -derivedDataPath build-test -skipMacroValidation -resultBundlePath unit-tests.xcresult \
-            -retry-tests-on-failure -test-iterations 3 -quiet
+            -retry-tests-on-failure -test-iterations 3 | fmt
       # The real screens in the same simulator with the demo data (docs/TESTING.md): adds a few minutes to this job.
       - name: iPhone app UI tests
         working-directory: ios
+        timeout-minutes: 40
         run: |
           if ! grep -q TetherUITests project.yml; then echo "no UI test target"; exit 0; fi
           udid=$(xcrun simctl list devices | grep -m1 'ci-tests (' | grep -oE '[0-9A-F-]{36}')
           arch=$(uname -m)
+          set -o pipefail
+          fmt() { command -v xcbeautify >/dev/null && xcbeautify || cat; }
           xcodebuild test -project Tether.xcodeproj -scheme TetherUI -destination "id=$udid,arch=$arch" \
-            -derivedDataPath build-test -skipMacroValidation -resultBundlePath ui-tests.xcresult -quiet
-      # -quiet hides the assertions; print each failed test with its message so the log says why (the bundle is large).
+            -derivedDataPath build-test -skipMacroValidation -resultBundlePath ui-tests.xcresult | fmt
+      # The streamed output above summarises a run; print each failed test with its message from the bundle so the log
+      # says why (the bundle itself is large).
       - name: iPhone test failures (on failure)
         if: failure() || cancelled()
         working-directory: ios
