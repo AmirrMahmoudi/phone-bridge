@@ -47,7 +47,7 @@ final class AppModel {
 
     /// The app is the host of the unit tests (TetherTests): no Keychain, no saved data read or written, no
     /// notification permission prompt; the tests drive the model through `received` and `resetForTests`.
-    static let runningTests: Bool = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    nonisolated static let runningTests: Bool = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
 
     /// Debug demo mode (-TetherDemo…): made-up data, never connects and never saves, so it cannot touch the
     /// real pairing or the real synced data on a device that is also used for real.

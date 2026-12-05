@@ -12,7 +12,9 @@ final class RichTextCache {
     private var cache: [String: Entry] = [:]
 
     /// Internal schemes our bubbles handle themselves (see `RichTextAction`).
-    static let codeScheme = "tether-code", phoneScheme = "tether-phone", addressScheme = "tether-address"
+    nonisolated static let codeScheme = "tether-code"
+    nonisolated static let phoneScheme = "tether-phone"
+    nonisolated static let addressScheme = "tether-address"
 
     func entry(for m: Sms, mine: Bool) -> Entry {
         let key = "\(m.id)|\(mine ? 1 : 0)|\(m.body.count)|\(m.body.hashValue)"

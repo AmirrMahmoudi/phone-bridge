@@ -14,11 +14,11 @@ final class ContactsMirror {
     static var enabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
 
     /// What the mirror knows of one copied contact: its iPhone identifier and the fingerprint it was written with.
-    struct Entry: Codable, Equatable { var cn: String; var print: String }
-    struct State: Codable, Equatable { var group: String?; var entries: [String: Entry] = [:] }
+    struct Entry: Codable, Equatable, Sendable { var cn: String; var print: String }
+    struct State: Codable, Equatable, Sendable { var group: String?; var entries: [String: Entry] = [:] }
 
     /// What to change on the iPhone (pure, for tests).
-    struct Plan: Equatable {
+    struct Plan: Equatable, Sendable {
         var add: [Contact] = []
         var update: [Contact] = []
         var remove: [String] = []   // Android contact ids
@@ -54,19 +54,20 @@ final class ContactsMirror {
         return p
     }
 
-    private let store = CNContactStore()
+    /// Synchronous Contacts operations are confined to `queue`, keeping them off the UI actor.
+    nonisolated(unsafe) private let store = CNContactStore()
     private let queue = DispatchQueue(label: "app.tether.contacts-mirror")
     private var lastHash: Int?
     /// One line for Link: how many are copied, or why not.
     private(set) var status: String?
     var onStatus: (() -> Void)?
 
-    private static var file: URL {
+    nonisolated private static var file: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return dir.appendingPathComponent("contacts-mirror.json")
     }
-    private static func load() -> State { (try? JSONDecoder().decode(State.self, from: Data(contentsOf: file))) ?? State() }
-    private static func save(_ s: State) {
+    nonisolated private static func load() -> State { (try? JSONDecoder().decode(State.self, from: Data(contentsOf: file))) ?? State() }
+    nonisolated private static func save(_ s: State) {
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? JSONEncoder().encode(s).write(to: file, options: .atomic)
     }
@@ -82,7 +83,8 @@ final class ContactsMirror {
 
     /// The switch was turned on: ask for access, then copy everything.
     func turnOn(_ contacts: [Contact], done: @escaping (Bool) -> Void) {
-        store.requestAccess(for: .contacts) { granted, _ in
+        let accessStore = CNContactStore()
+        accessStore.requestAccess(for: .contacts) { granted, _ in
             Task { @MainActor in
                 if granted { self.lastHash = nil; self.run(contacts) } else { self.setStatus(String(localized: "Contacts access was refused: allow it in Settings › Cellular › Contacts.")) }
                 done(granted)
